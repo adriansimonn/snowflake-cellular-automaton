@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Snowflake Project</title>
+<style>
+  html, body { margin: 0; background: #000; color: #ddd; font-family: system-ui, -apple-system, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; padding: 12px; }
+  h1 { font-size: 14px; font-weight: 500; margin: 0 0 10px; letter-spacing: 0.05em; color: #aaa; text-transform: uppercase; }
+  #controls { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 10px; align-items: flex-end; justify-content: center; }
+  #controls label { display: flex; flex-direction: column; font-size: 11px; color: #888; gap: 2px; }
+  #controls input[type=number] { width: 86px; background: #111; color: #ddd; border: 1px solid #333; padding: 3px 6px; font: inherit; font-size: 13px; }
+  button { background: #1a1a1a; color: #ddd; border: 1px solid #444; padding: 5px 14px; cursor: pointer; font: inherit; font-size: 13px; }
+  button:hover { background: #2a2a2a; }
+  button:active { background: #333; }
+  canvas { background: #000; display: block; }
+  #info { font-size: 11px; margin-top: 8px; color: #888; }
+  #info span { color: #ddd; }
+</style>
+</head>
+
+<body>
+  <h1>Snowflake Cellular Automaton</h1>
+  <div id="controls">
+    <label>α (diffusion)<input id="alpha" type="number" step="0.01" min="0" max="2" value="1.0"></label>
+    <label>β (background vapor)<input id="beta" type="number" step="0.01" min="0" max="1" value="0.4"></label>
+    <label>γ (vapor influx)<input id="gamma" type="number" step="0.0001" min="0" max="0.05" value="0.0001"></label>
+    <button id="play">Pause</button>
+    <button id="stepBtn">Step</button>
+    <button id="reset">Reset</button>
+  </div>
+  <canvas id="cv"></canvas>
+  <div id="info">step: <span id="stepCount">0</span></div>
+<script>
+'use strict';
+
+// grid parameters
+const W = 300, H = 300;     // axial-coordinate grid dimensions
+const r = 2;                // hex circumradius in pixels
+const N = W * H;
+const SQRT3 = Math.sqrt(3);
+
+// six-axis neighbor offsets
+const NEI = [[1,0],[-1,0],[0,1],[0,-1],[1,-1],[-1,1]];
+
+// state
+let s     = new Float32Array(N);
+let sNext = new Float32Array(N);
+const recep = new Uint8Array(N);
+
+let alpha = 1.0;
+let beta  = 0.4;
+let gamma = 0.0001;
+let stepCount = 0;
+let running = true;
+
+const seedI = (W - 1) >> 1;
+const seedJ = (H - 1) >> 1;
+const seedIdx = seedJ * W + seedI;
+
+// canvas setup, centered on seed cell
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+
+const xSeedRaw = r * SQRT3 * (seedI + seedJ / 2);
+const ySeedRaw = r * 1.5 * seedJ;
+
+cv.width  = Math.ceil(r * SQRT3 * W);
+cv.height = Math.ceil(r * 1.5 * H + r);
+const ox = cv.width  / 2 - xSeedRaw;
+const oy = cv.height / 2 - ySeedRaw;
+
+// hex vertex offsets, pointy-top
+const VX = [0, SQRT3 * r / 2, SQRT3 * r / 2, 0, -SQRT3 * r / 2, -SQRT3 * r / 2];
+const VY = [-r, -r / 2, r / 2, r, r / 2, -r / 2];
+
+// simulation
+function reset() {
+  s.fill(beta);
+  sNext.fill(0);
+  s[seedIdx] = 1.0;
+  stepCount = 0;
+}
+
+function step() {
+  // 1) compute receptive flag for every cell
+  for (let j = 0; j < H; j++) {
+    const row = j * W;
+    for (let i = 0; i < W; i++) {
+      const idx = row + i;
+      let rec = (s[idx] >= 1.0) ? 1 : 0;
+      if (!rec) {
+        for (let k = 0; k < 6; k++) {
+          const ni = i + NEI[k][0];
+          const nj = j + NEI[k][1];
+          if (ni >= 0 && ni < W && nj >= 0 && nj < H) {
+            if (s[nj * W + ni] >= 1.0) { rec = 1; break; }
+          }
+        }
+      }
+      recep[idx] = rec;
+    }
+  }
+
+  // 2) update each cell using Reiter's u/v split + diffusion
+  const halfA = alpha / 2;
+  for (let j = 0; j < H; j++) {
+    const row = j * W;
+    for (let i = 0; i < W; i++) {
+      const idx = row + i;
+      const sij = s[idx];
+      const isRec = recep[idx];
+      const uSelf = isRec ? 0 : sij;
+      const v     = isRec ? (sij + gamma) : 0;
+
+      // sum u over six neighbors; out-of-bounds counts as non-receptive at value beta
+      let sumNei = 0;
+      for (let k = 0; k < 6; k++) {
+        const ni = i + NEI[k][0];
+        const nj = j + NEI[k][1];
+        if (ni >= 0 && ni < W && nj >= 0 && nj < H) {
+          const nIdx = nj * W + ni;
+          sumNei += recep[nIdx] ? 0 : s[nIdx];
+        } else {
+          sumNei += beta;
+        }
+      }
+      const avgNei = sumNei / 6;
+      const uNew = uSelf + halfA * (avgNei - uSelf);
+      sNext[idx] = uNew + v;
+    }
+  }
+
+  // 3) ping-pong buffers
+  const tmp = s; s = sNext; sNext = tmp;
+  stepCount++;
+}
+
+// rendering
+function draw() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  const visLow  = beta - 0.0005;
+  const visHigh = beta + 0.0005;
+
+  for (let j = 0; j < H; j++) {
+    const row = j * W;
+    const yBase = r * 1.5 * j + oy;
+    if (yBase < -r || yBase > cv.height + r) continue;
+    const xRowOffset = r * SQRT3 * (j / 2) + ox;
+    for (let i = 0; i < W; i++) {
+      const v = s[row + i];
+      if (v >= visLow && v <= visHigh) continue; // skip ambient cells
+
+      const x = r * SQRT3 * i + xRowOffset;
+      if (x < -r || x > cv.width + r) continue;
+
+      let color;
+      if (v >= 1.0) {
+        color = '#ffffff';
+      } else if (v > beta) {
+        // bright halo: cells with elevated water, diffusing toward the crystal
+        const t = Math.min(1, (v - beta) / Math.max(1 - beta, 0.001));
+        const c = 40 + Math.floor(t * 140);
+        color = 'rgb(' + c + ',' + c + ',' + Math.min(255, c + 30) + ')';
+      } else {
+        // dim "drained" halo: non-receptive cells next to crystal lose mass
+        const t = Math.min(1, (beta - v) / Math.max(beta, 0.001));
+        const c = 8 + Math.floor(t * 18);
+        color = 'rgb(' + c + ',' + c + ',' + (c + 6) + ')';
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x + VX[0], yBase + VY[0]);
+      for (let k = 1; k < 6; k++) ctx.lineTo(x + VX[k], yBase + VY[k]);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  document.getElementById('stepCount').textContent = stepCount;
+}
+
+// animation loop
+function loop() {
+  if (running) step();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// UI wiring
+const alphaInput = document.getElementById('alpha');
+const betaInput  = document.getElementById('beta');
+const gammaInput = document.getElementById('gamma');
+const playBtn    = document.getElementById('play');
+
+alphaInput.addEventListener('change', e => { alpha = parseFloat(e.target.value) || 0; });
+betaInput .addEventListener('change', e => { beta  = parseFloat(e.target.value) || 0; });
+gammaInput.addEventListener('change', e => { gamma = parseFloat(e.target.value) || 0; });
+
+playBtn.addEventListener('click', () => {
+  running = !running;
+  playBtn.textContent = running ? 'Pause' : 'Start';
+});
+
+document.getElementById('stepBtn').addEventListener('click', () => {
+  if (!running) { step(); draw(); }
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  alpha = parseFloat(alphaInput.value) || 0;
+  beta  = parseFloat(betaInput.value)  || 0;
+  gamma = parseFloat(gammaInput.value) || 0;
+  reset();
+  draw();
+});
+
+// boot
+reset();
+draw();
+loop();
+</script>
+</body>
+</html>
